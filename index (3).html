@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0f2747"><title>مساعد البلينا</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+:root{--n:#0f2747;--b:#1d5fd1;--l:#eef3fa;--g:#1c8a52;--r:#c0392b}
+*{box-sizing:border-box}html,body{margin:0;height:100%}
+body{font:16px/1.5 "Segoe UI",Tahoma,Arial,sans-serif;background:var(--l);color:#1a2438;display:flex;flex-direction:column;height:100dvh}
+header{background:var(--n);color:#fff;padding:8px 12px;display:flex;align-items:center;gap:6px;padding-top:max(8px,env(safe-area-inset-top))}
+header h1{font-size:18px;margin:0;flex:1}header button{background:#ffffff22;color:#fff;border:0;border-radius:8px;padding:7px 10px;font:inherit;font-size:14px}
+#map{height:34vh;min-height:190px;flex:none;background:#cfdcf2}
+#chat{flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px}
+.m{max-width:92%;padding:9px 12px;border-radius:14px;background:#fff;box-shadow:0 1px 3px #0002;align-self:flex-start}.m.me{align-self:flex-end;background:var(--b);color:#fff}
+.pl{background:var(--l);border-radius:10px;padding:8px 10px;margin-top:6px}.pl small{display:block;color:#5b6b85}
+.ac{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+button{font:inherit}.ac button,.m>button,.chip{border:1px solid var(--b);background:#fff;color:var(--b);border-radius:18px;padding:5px 11px;font-size:14px}
+.ac button.p{background:var(--b);color:#fff}.ac button.d{border-color:var(--r);color:var(--r)}
+#chips{display:flex;gap:6px;overflow:auto;padding:4px 10px;flex:none}.chip{white-space:nowrap}
+#live{display:none;background:#e7f6ee;color:#14633a;padding:6px 12px;font-size:14px}
+#bar{display:flex;gap:6px;padding:8px 10px;padding-bottom:max(8px,env(safe-area-inset-bottom));background:#fff;flex:none}
+#bar input{flex:1;font:inherit;padding:10px;border:1px solid #b9c7de;border-radius:22px;min-width:0}
+#bar button{border:0;border-radius:50%;width:44px;height:44px;background:var(--b);color:#fff;font-size:18px}#bar #mic{background:var(--n)}
+#sh{position:fixed;inset:0;background:#0f274799;display:none;align-items:flex-end;z-index:2000}
+#sh>div{background:#fff;width:100%;max-height:88vh;overflow:auto;border-radius:18px 18px 0 0;padding:14px}
+#sh label{display:block;font-size:14px;color:#44546f;margin:8px 0 3px}#sh input,#sh select,#sh textarea{width:100%;font:inherit;padding:8px;border:1px solid #b9c7de;border-radius:8px}
+.row{display:flex;gap:8px}.row>*{flex:1}.pb{background:var(--b);color:#fff;border:0;border-radius:10px;padding:10px 16px}.gb{background:#fff;border:1px solid var(--b);color:var(--b);border-radius:10px;padding:10px 16px}
+</style></head><body>
+<header><h1>🧭 مساعد البلينا</h1><button onclick="S.places()">الأماكن</button><button onclick="S.appts()">مواعيدي</button><button onclick="S.cfg()">⚙️</button></header>
+<div id="map"></div><div id="live"></div><div id="chat"></div>
+<div id="chips"></div>
+<div id="bar"><button id="mic" title="تكلّم">🎤</button><input id="q" placeholder="اكتب أو قول: أقرب صيدلية…" enterkeyhint="send"><button id="go">➤</button></div>
+<div id="sh" onclick="if(event.target==this)S.x()"><div id="shb"></div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const CEN=[26.2365,32.0039];                     // وسط البلينا (احتياطي لو مفيش GPS)
+const jl=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},js=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+let DB=jl('bal-db',[]),AP=jl('bal-ap',[]),CFG=Object.assign({tuk:[5,3],taxi:[10,6]},jl('bal-cfg',{}));
+let me=null,watchId=null,RT=null,pend=null,pickMode=null,lastRe=0,TMP={},uid=Date.now(),mapOk=false,map,lyP,lyR,meMk;
+const nz=s=>String(s||'').toLowerCase().replace(/[\u064B-\u065F\u0670\u0640]/g,'').replace(/[إأآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/ؤ/g,'و').replace(/ئ/g,'ي');
+const ad=s=>String(s||'').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d));
+const CATS={
+ doctor:{n:'دكتور / عيادة',ic:'🩺',w:['دكتور','دكتوره','طبيب','طبيبه','عياده','دكاتره','اطباء'],osm:['amenity=doctors','amenity=clinic']},
+ pharmacy:{n:'صيدلية',ic:'💊',w:['صيدليه','صيدليات','دوا'],osm:['amenity=pharmacy']},
+ lab:{n:'معمل تحاليل',ic:'🧪',w:['معمل','معامل','تحاليل','مختبر','تحليل'],osm:['healthcare=laboratory']},
+ hospital:{n:'مستشفى',ic:'🏥',w:['مستشفي','مستشفيات','طوارئ','اسعاف','وحده'],osm:['amenity=hospital']},
+ restaurant:{n:'مطعم',ic:'🍽️',w:['مطعم','مطاعم','اكل','كشري','فطير','شاورما','فراخ','طعميه','وجبه'],osm:['amenity=restaurant','amenity=fast_food']},
+ cafe:{n:'كافيه / قهوة',ic:'☕',w:['كافيه','قهوه','مقهي','كافيهات'],osm:['amenity=cafe']},
+ fuel:{n:'بنزينة (محطة وقود)',ic:'⛽',w:['بنزينه','بنزين'],osm:['amenity=fuel']},
+ bank:{n:'بنك / صراف',ic:'🏦',w:['بنك','صراف','atm','بنوك'],osm:['amenity=bank','amenity=atm']},
+ mosque:{n:'مسجد / جامع',ic:'🕌',w:['مسجد','جامع','مساجد'],osm:['amenity=place_of_worship']},
+ market:{n:'سوبر ماركت / بقالة',ic:'🛒',w:['سوبر','ماركت','بقاله','هايبر'],osm:['shop=supermarket','shop=convenience']},
+ school:{n:'مدرسة / حضانة',ic:'🏫',w:['مدرسه','مدارس','حضانه','معهد','جامعه'],osm:['amenity=school','amenity=kindergarten','amenity=college']},
+ other:{n:'مكان آخر',ic:'📍',w:[],osm:[]}};
+const SP=['عظام','اسنان','اطفال','نساء','توليد','باطنه','عيون','جلديه','انف','اذن','حنجره','مسالك','قلب','مخ','اعصاب','صدر','نفسيه','تغذيه','اشعه','سمعيات','اورام','جراحه','اوعيه','سكر','كلي','كبد','تجميل','علاج طبيعي','مخ واعصاب'];
+const STOP=new Set(['رقم','اتصل','كلم','تليفون','موبايل','احجز','حجز','ميعاد','كشف','لي','ليا','عند','عايز','عاوز','اشوف','شوفلي','هاتلي','جبلي','ممكن','لو','سمحت','بتاع','بتاعه','في','عيادته','الدكتور','دكتور','دكتوره','د','عند','ب','و','من','فين','اتصل','بـ','اكلم','اكلمه','اعرف','ورقم']);
+/* ====== فهم الجملة (عربي عامي) ====== */
+const toks=t=>t.split(' ').filter(Boolean);
+function fixL(w){if(w.length<3)return w;if(w.startsWith('لل'))return 'ال'+w.slice(2);if(w[0]=='ل'&&!w.startsWith('لا'))return w.slice(1);return w}
+function catOf(ts){for(const [k,c] of Object.entries(CATS))if(c.w.some(x=>ts.some(w=>w==nz(x)||(nz(x).length>=5&&w.startsWith(nz(x))))))return k;return null}
+const sw=w=>w.replace(/^ال/,'');
+const specOf=t=>SP.find(s=>t.includes(nz(s)))||'';
+function parse(raw){
+ const t=nz(raw).replace(/[؟?!.,،]/g,' ').replace(/\s+/g,' ').trim(),ts=toks(t);
+ if(/^(انا )?فين( انا)?$|انا فين|مكان ايه|ده مكان|دا مكان|ايه ده|ايه دا|ايه المكان|اسم المكان|واقف قدام|واقف جنب/.test(t)&&!/اقرب/.test(t))return{t:'where'};
+ // مشوار من .. الى ..
+ const i=ts.indexOf('من');
+ if(i>=0){for(let j=i+2;j<ts.length;j++){const w=ts[j];if(['الي','لحد','ل'].includes(w)&&j+1<ts.length)return{t:'route',from:ts.slice(i+1,j).join(' '),to:ts.slice(j+1).join(' ')};
+   if(w[0]=='ل'&&w.length>=3&&!w.startsWith('لا'))return{t:'route',from:ts.slice(i+1,j).join(' '),to:[fixL(w),...ts.slice(j+1)].join(' ')}}}
+ const k=ts.findIndex(w=>['اروح','روح','وصلني','وديني','اوصل','رايح','رايحه','طريق','مشوار','اتجاه'].includes(w));
+ if(k>=0&&!/اقرب/.test(t)){let r=ts.slice(k+1).filter(w=>!['عايز','عاوز','ممكن'].includes(w));if(['الي','ل','لحد'].includes(r[0]))r=r.slice(1);else if(r[0]&&r[0][0]=='ل'&&r[0].length>=3&&!r[0].startsWith('لا'))r[0]=fixL(r[0]);
+   if(r.length)return{t:'route',from:'',to:r.join(' ')}}
+ const contact=/(^| )(رقم|اتصل|كلم|تليفون|موبايل|احجز|حجز|ميعاد|كشف)\S*/.test(t);
+ const cat=catOf(ts),near=/(اقرب|قريب|جنبي|حواليا|حولي|حوالي)/.test(t);
+ if(contact){const q=ts.filter(w=>!STOP.has(w)&&!/^(رقم|اتصل|كلم|احجز|حجز|ميعاد|كشف|تليفون|موبايل)/.test(w)&&!/^(ب|ل)?(ال)?(دكتور|دكتوره)$/.test(w)).join(' ');return{t:'contact',q,spec:specOf(t),cat:cat||'',book:/(احجز|حجز|ميعاد|كشف)/.test(t),call:/(اتصل|كلم)/.test(t)}}
+ if(near||cat)return{t:'near',cat,spec:specOf(t)};
+ return{t:'help',q:t}}
+/* ====== أدوات ====== */
+const hav=(a,b)=>{const R=6371e3,r=x=>x*Math.PI/180,dl=r(b[0]-a[0]),dg=r(b[1]-a[1]),h=Math.sin(dl/2)**2+Math.cos(r(a[0]))*Math.cos(r(b[0]))*Math.sin(dg/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
+const fm=m=>m<1000?Math.round(m)+' م':(m/1000).toFixed(1)+' كم',fmin=m=>m<1?'أقل من دقيقة':m<60?Math.round(m)+' دقيقة':Math.floor(m/60)+' ساعة و'+Math.round(m%60)+' دقيقة';
+const P=id=>DB.find(p=>p.id==id)||TMP[id];
+const telN=p=>ad(p).replace(/[^\d+]/g,''),waN=p=>{p=telN(p);return p.startsWith('+')?p.slice(1):p.startsWith('0')?'20'+p.slice(1):p};
+function openTel(n){location.href='tel:'+telN(n)}
+function say(h,who){const d=document.createElement('div');d.className='m '+(who||'');d.innerHTML=h;$('#chat').append(d);$('#chat').scrollTop=1e9;return d}
+function getPos(){return new Promise(res=>{if(!navigator.geolocation)return res(null);navigator.geolocation.getCurrentPosition(p=>{me=[p.coords.latitude,p.coords.longitude];dot();res(me)},()=>res(null),{enableHighAccuracy:true,timeout:12000,maximumAge:0})})}
+const here=async()=>me||await getPos();
+/* ====== الخريطة ====== */
+function initMap(){try{map=L.map('map',{zoomControl:false}).setView(CEN,14);L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);lyP=L.layerGroup().addTo(map);lyR=L.layerGroup().addTo(map);
+ map.on('click',e=>{if(pickMode){pickMode(e.latlng.lat,e.latlng.lng)}});mapOk=true}catch(e){mapOk=false;$('#map').innerHTML='<div style="padding:20px;text-align:center">الخريطة مش متاحة (تأكد من الإنترنت). باقي المساعد شغال.</div>'}}
+function dot(){if(!mapOk||!me)return;if(meMk)meMk.setLatLng(me);else meMk=L.circleMarker(me,{radius:9,color:'#fff',weight:3,fillColor:'#1d5fd1',fillOpacity:1}).addTo(map)}
+function pins(list,fit=true){if(!mapOk)return;lyP.clearLayers();const pts=[];list.forEach(p=>{L.marker([p.lat,p.lng]).addTo(lyP).bindPopup(`<b>${esc(p.name)}</b>`);pts.push([p.lat,p.lng])});if(me)pts.push(me);if(fit&&pts.length)map.fitBounds(pts,{padding:[30,30],maxZoom:17})}
+/* ====== مصادر الأماكن: قاعدتك + OpenStreetMap (مجاني) ====== */
+const OV='https://overpass-api.de/api/interpreter',NM='https://nominatim.openstreetmap.org';
+async function ovFetch(q){const r=await fetch(OV,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'data='+encodeURIComponent(q),signal:AbortSignal.timeout(20000)});if(!r.ok)throw new Error('overpass '+r.status);return (await r.json()).elements||[]}
+function el2p(e,cat){const t=e.tags||{},lat=e.lat??e.center?.lat,lng=e.lon??e.center?.lon,id='o'+e.type[0]+e.id;
+ return TMP[id]={id,name:t['name:ar']||t.name||t['name:en']||(CATS[cat]?.n||'مكان')+' (بدون اسم)',cat,spec:t['healthcare:speciality']||'',phone:t.phone||t['contact:phone']||'',addr:[t['addr:street'],t['addr:city']].filter(Boolean).join(' '),hours:t.opening_hours||'',lat,lng,src:'osm'}}
+async function osmNear(cat,c,r){const f=CATS[cat].osm.map(x=>{const [k,v]=x.split('=');return `nwr["${k}"="${v}"](around:${r},${c[0]},${c[1]});`}).join('');return (await ovFetch(`[out:json][timeout:20];(${f});out center tags 60;`)).map(e=>el2p(e,cat)).filter(p=>p.lat!=null)}
+async function nearby(cat,spec,c){let out=DB.filter(p=>p.cat==cat&&(!spec||nz(p.spec+' '+p.name).includes(nz(spec)))).map(p=>({...p,d:hav(c,[p.lat,p.lng]),src:'db'}));let osmErr=false;
+ for(const r of [1500,4000,10000]){try{const o=(await osmNear(cat,c,r)).filter(p=>(!spec||nz(p.spec+' '+p.name).includes(nz(spec))));
+   o.forEach(p=>{p.d=hav(c,[p.lat,p.lng]);p.src='osm'});out=out.concat(o.filter(p=>!out.some(x=>hav([x.lat,x.lng],[p.lat,p.lng])<40&&(nz(x.name).includes(nz(p.name))||nz(p.name).includes(nz(x.name))))))}catch(e){osmErr=true;break}
+  if(out.length>=3)break}
+ out.sort((a,b)=>a.d-b.d);return{list:out.slice(0,6),osmErr}}
+async function geocode(name){const t=nz(name),w=toks(t).map(sw).filter(x=>x&&!['مكان','محل','عند','شارع','ميدان'].includes(x));
+ let db=DB.filter(p=>nz(p.name+' '+p.spec).includes(t)||(w.length&&w.every(x=>nz(p.name+' '+p.spec).includes(x))));
+ if(db.length)return db.slice(0,4).map(p=>({...p,src:'db'}));
+ const bb=[CEN[1]-.3,CEN[0]+.3,CEN[1]+.3,CEN[0]-.3].join(',');
+ for(const q of [name+' البلينا',name]){try{const r=await fetch(`${NM}/search?format=jsonv2&q=${encodeURIComponent(q)}&countrycodes=eg&viewbox=${bb}&bounded=1&limit=4&accept-language=ar&extratags=1`,{signal:AbortSignal.timeout(12000)});const j=await r.json();
+  if(j.length)return j.map(x=>TMP['n'+x.place_id]={id:'n'+x.place_id,name:x.name||x.display_name.split('،')[0],cat:'other',spec:'',phone:x.extratags?.phone||x.extratags?.['contact:phone']||'',addr:x.display_name,lat:+x.lat,lng:+x.lon,src:'osm'})}catch(e){}}
+ return[]}
+function choose(list,title){return new Promise(res=>{const d=say(esc(title)+list.map((p,i)=>`<div class="pl"><b>${esc(p.name)}</b><small>${esc((p.addr||'').slice(0,60))}</small><div class="ac"><button class="p" data-i="${i}">ده</button></div></div>`).join(''));d.onclick=e=>{const b=e.target.closest('button[data-i]');if(b){d.onclick=null;res(list[+b.dataset.i]);d.querySelectorAll('button').forEach(x=>x.remove())}}})}
+const isGen=t=>{const ws=toks(t);return ws.length>0&&ws.every(w=>{const s=sw(w);return s=='اقرب'||SP.some(x=>nz(x)==s)||Object.values(CATS).some(c=>c.w.some(x=>sw(nz(x))==s))})};
+async function resolve(txt,origin){if(txt&&typeof txt=='object')return txt;const t=nz(txt||'');if(!t||['هنا','موقعي','مكاني','عندي','ههنا','مكاني الحالي'].includes(t)){const p=await here();return p?{name:'موقعي',lat:p[0],lng:p[1]}:null}
+ if(isGen(t)){const ct=catOf(toks(t).map(sw).concat(toks(t)));if(ct&&ct!='other'){const o=origin||await here()||CEN,{list}=await nearby(ct,specOf(t),o);if(list.length){say('أقرب '+CATS[ct].n+' ليك: <b>'+esc(list[0].name)+'</b> ('+fm(list[0].d)+')');return list[0]}}}
+ const c=await geocode(txt);if(!c.length)return null;if(c.length==1||c[0].src=='db'&&nz(c[0].name)==t)return c[0];return await choose(c,`لقيت أكتر من مكان لـ «${txt}»، تقصد أنهي؟`)}
+/* ====== المشوار: مسافة + وقت + تكلفة تقريبية + خريطة ====== */
+async function osrm(prof,a,b){const base=prof=='car'?'https://router.project-osrm.org/route/v1/driving/':'https://routing.openstreetmap.de/routed-foot/route/v1/foot/';
+ const r=await fetch(`${base}${a[1]},${a[0]};${b[1]},${b[0]}?overview=full&geometries=geojson`,{signal:AbortSignal.timeout(12000)});const j=await r.json();if(j.code!='Ok')throw new Error('route');const x=j.routes[0];return{km:x.distance/1000,min:x.duration/60,geo:x.geometry.coordinates.map(c=>[c[1],c[0]])}}
+async function routeAll(a,b){const [c,f]=await Promise.allSettled([osrm('car',a,b),osrm('foot',a,b)]);let est=false,car=c.value,foot=f.value;
+ if(!car&&!foot){const km=hav(a,b)*1.35/1000;est=true;car={km,min:km/22*60,geo:[a,b]};foot={km,min:km/4.5*60,geo:[a,b]}}else if(!car)car={km:foot.km,min:foot.km/22*60,geo:foot.geo};else if(!foot)foot={km:car.km,min:car.km/4.5*60,geo:car.geo};
+ return{car,foot,est}}
+const fare=(m,km)=>{const [b,p]=CFG[m],v=b+p*km;return[Math.max(1,Math.round(v*.9)),Math.max(1,Math.round(v*1.25))]};
+function drawRoute(geo,a,b){if(!mapOk)return;lyR.clearLayers();L.polyline(geo,{color:'#1d5fd1',weight:6,opacity:.85}).addTo(lyR);L.marker(a).addTo(lyR).bindPopup('البداية');L.marker(b).addTo(lyR).bindPopup('الوصول');map.fitBounds(geo.concat([a,b]),{padding:[30,30]})}
+async function doRoute(from,to){say('ثانية واحدة، بحسب المشوار…');
+ const A=await resolve(from),B=A?await resolve(to,[A.lat,A.lng]):null;if(!A)return say(from?`ما لقيتش «${esc(from)}». جرّب اسم تاني أو ضيفه من «الأماكن».`:'محتاج أعرف موقعك: اسمح للموقع في المتصفح، أو قولي «من (مكان) لـ (مكان)».');
+ if(!B)return say(`ما لقيتش «${esc(to)}». جرّب اسم تاني أو ضيفه من «الأماكن».`);
+ const a=[A.lat,A.lng],b=[B.lat,B.lng],R=await routeAll(a,b);RT={to:b,toName:B.name,geo:R.car.geo,km:R.car.km,t:Date.now()};drawRoute(R.car.geo,a,b);
+ const tk=fare('tuk',R.car.km),tx=fare('taxi',R.car.km);
+ const g=`https://www.google.com/maps/dir/?api=1&origin=${a[0]},${a[1]}&destination=${b[0]},${b[1]}&travelmode=driving`;
+ say(`<b>${esc(A.name)} ← ${esc(B.name)}</b><div class="pl">📏 المسافة بالطريق: <b>${R.car.km.toFixed(1)} كم</b>${R.est?' (تقدير بخط مستقيم لأن الخريطة مش متاحة)':''}<br>🚶 مشي: <b>${fmin(R.foot.min)}</b> (${R.foot.km.toFixed(1)} كم)<br>🛺 توك توك: <b>${tk[0]}–${tk[1]} ج</b> • حوالي ${fmin(R.car.min*1.5)}<br>🚕 تاكسي/ملاكي: <b>${tx[0]}–${tx[1]} ج</b> • حوالي ${fmin(R.car.min*1.2)}<small>الأسعار تقدير تقريبي من الأسعار اللي في ⚙️ الإعدادات، عدّلها على حسب سعر البلد.</small></div><div class="ac"><button class="p" onclick="A.live()">▶ تتبّع حي لحد ما توصل</button><a href="${g}" target="_blank" rel="noopener"><button>افتح في خرائط جوجل</button></a><button class="d" onclick="A.stop()">إلغاء المشوار</button></div>`)}
+/* ====== التتبّع الحي ====== */
+let wErr=false;
+function startWatch(){if(watchId!=null||!navigator.geolocation)return;wErr=false;watchId=navigator.geolocation.watchPosition(p=>{wErr=false;me=[p.coords.latitude,p.coords.longitude];dot();live()},()=>{if(!wErr){wErr=true;say('مش قادر أتابع موقعك دلوقتي. تأكد إن الـGPS شغال والإذن مسموح، وهكمل أحاول.')}},{enableHighAccuracy:true,maximumAge:3000})}
+function stopWatch(){if(watchId!=null)navigator.geolocation.clearWatch(watchId);watchId=null;$('#live').style.display='none'}
+function nearIdx(geo,p){let bi=0,bd=1e12;geo.forEach((g,i)=>{const d=hav(g,p);if(d<bd){bd=d;bi=i}});return[bi,bd]}
+async function live(){if(!RT||!me)return;const [i,off]=nearIdx(RT.geo,me);let rem=0;for(let k=i;k<RT.geo.length-1;k++)rem+=hav(RT.geo[k],RT.geo[k+1]);rem+=off;const toDest=hav(me,RT.to),L1=$('#live');L1.style.display='block';
+ if(toDest<30){L1.textContent='✅ وصلت: '+RT.toName;say('✅ وصلت إلى '+esc(RT.toName));stopWatch();RT=null;return}
+ L1.textContent=`باقي ${fm(rem)} على ${RT.toName} • مشي ${fmin(rem/1000/4.5*60)} • مركبة ${fmin(rem/1000/22*60)}`;
+ if(off>150&&Date.now()-lastRe>20000){lastRe=Date.now();try{const R=await routeAll(me,RT.to);RT.geo=R.car.geo;drawRoute(R.car.geo,me,RT.to);L1.textContent+=' • (اتحدث المسار)'}catch(e){}}}
+/* ====== الأماكن القريبة / إيه المكان ده ====== */
+function card(p,withSave){const c=CATS[p.cat]||CATS.other,tel=p.phone?telN(p.phone):'';TMP[p.id]=TMP[p.id]||p;
+ return `<div class="pl"><b>${c.ic} ${esc(p.name)}</b><small>${[p.spec,p.addr,p.hours,p.d!=null?'بعيد عنك '+fm(p.d):''].filter(Boolean).map(esc).join(' • ')}${p.src=='osm'?' • مصدر: OpenStreetMap':''}</small><div class="ac"><button onclick="A.map('${p.id}')">🗺️ الخريطة</button><button class="p" onclick="A.go('${p.id}')">🧭 وصّلني</button>${tel?`<button onclick="A.call('${p.id}')">📞 ${esc(tel)}</button><button onclick="A.wa('${p.id}')">واتساب</button>`:''}${p.cat=='doctor'||tel?`<button onclick="A.book('${p.id}')">📅 احجز</button>`:''}${p.src=='osm'?`<button onclick="A.save('${p.id}')">💾 احفظه عندي</button>`:''}</div></div>`}
+async function doNear(cat,spec){if(!cat){return say('أقرب إيه؟ <div class="ac">'+Object.entries(CATS).filter(x=>x[0]!='other').map(([k,c])=>`<button onclick="ask('أقرب ${c.n.split(' ')[0]}')">${c.ic} ${c.n}</button>`).join('')+'</div>')}
+ const c=await here(),warn=c?'':'<small>ما قدرتش أعرف موقعك فهستخدم وسط البلينا. اسمح للموقع علشان النتايج تبقى دقيقة.</small>',cc=c||CEN;say('بدوّر على '+CATS[cat].n+(spec?' ('+esc(spec)+')':'')+'…');
+ const {list,osmErr}=await nearby(cat,spec,cc);
+ if(!list.length)return say(`ما لقيتش ${CATS[cat].n} قريب.${osmErr?' (خريطة OpenStreetMap مش متاحة دلوقتي، جرّب تاني)':''}<br>لو تعرف مكان، ضيفه من «الأماكن» وهيفضل عندك.${warn}`);
+ pins(list);say(`أقرب ${CATS[cat].n}${spec?' '+esc(spec):''}:${osmErr?'<small>OpenStreetMap مش متاحة دلوقتي، دي من قاعدتك بس.</small>':''}`+list.map(p=>card(p)).join('')+warn)}
+async function doWhere(){say('بحدد مكانك…');const c=await here();if(!c)return say('محتاج إذن الموقع (GPS) علشان أعرف إنت فين.');if(mapOk)map.setView(c,18);
+ const near=DB.map(p=>({...p,d:hav(c,[p.lat,p.lng])})).filter(p=>p.d<100).sort((a,b)=>a.d-b.d);let osm=[],addr='';
+ try{osm=(await ovFetch(`[out:json][timeout:15];(nwr(around:70,${c[0]},${c[1]})[name];);out center tags 15;`)).map(e=>{const p=el2p(e,'other');p.d=hav(c,[p.lat,p.lng]);return p}).sort((a,b)=>a.d-b.d).slice(0,4)}catch(e){}
+ try{const r=await (await fetch(`${NM}/reverse?format=jsonv2&lat=${c[0]}&lon=${c[1]}&zoom=18&accept-language=ar`,{signal:AbortSignal.timeout(10000)})).json();addr=r.display_name||''}catch(e){}
+ const all=near.concat(osm.filter(o=>!near.some(n=>nz(n.name)==nz(o.name)))).slice(0,5);pins(all,false);
+ say((all.length?'إنت قريب من:':'ما لقيتش مكان مسجل قريب منك.')+all.map(p=>card(p)).join('')+(addr?`<div class="pl"><small>العنوان التقريبي: ${esc(addr)}</small></div>`:'')+'<div class="ac"><button onclick="S.add(null,true)">➕ ضيف المكان ده لقاعدتي</button></div>')}
+async function doContact(r){const ts=r.q;let hits=DB.filter(p=>{const hay=nz(p.name+' '+p.spec+' '+(CATS[p.cat]?.n||''));return(!r.cat||p.cat==r.cat||r.cat=='doctor'&&p.cat=='doctor')&&(!r.spec||hay.includes(nz(r.spec)))&&(!ts||toks(ts).map(sw).every(w=>hay.includes(w)))});
+ if(!hits.length&&ts){hits=DB.filter(p=>toks(ts).map(sw).some(w=>w.length>2&&nz(p.name+' '+p.spec).includes(w)))}
+ if(!hits.length){const o=(await geocode((r.spec?'دكتور '+r.spec+' ':'')+(ts||''))).filter(x=>x.src=='osm');hits=o}
+ if(!hits.length)return say('ما لقيتش الاسم ده في قاعدتك ولا على الخريطة. أول ما تعرف الرقم ضيفه من <b>الأماكن</b> وهيفضل محفوظ، وبعدها أقدر أتصل وأحجز عنده.<div class="ac"><button onclick="S.add()">➕ ضيف مكان</button></div>');
+ const wp=hits.filter(p=>p.phone);const c=await here();hits.forEach(p=>{if(c)p.d=hav(c,[p.lat,p.lng])});pins(hits,false);
+ say((wp.length?'لقيت:':'لقيت المكان بس مفيش رقم محفوظ له، تقدر تضيف الرقم من «الأماكن»:')+hits.slice(0,4).map(p=>card(p)).join('')+(r.book&&wp.length?'<small>اضغط «📅 احجز»: هفتحلك الاتصال، وإنت اللي بترد وتحجز، وبعدين أسجّلك الميعاد وأفكّرك بيه.</small>':''))}
+async function think(raw){const r=parse(raw);if(r.t=='route')return doRoute(r.from,r.to);if(r.t=='where')return doWhere();if(r.t=='near')return doNear(r.cat,r.spec);if(r.t=='contact')return doContact(r);
+ say('مش فاهم قصدك بالظبط 🙏 جرّب مثلًا:<div class="pl">• «أقرب صيدلية» أو «أقرب معمل»<br>• «رقم دكتور عظام» / «احجزلي عند دكتور أسنان»<br>• «عايز اروح من الموقف للمستشفى»<br>• «أنا فين؟» (وإنت واقف قدام مكان)</div>')}
+async function ask(t){say(esc(t),'me');try{await think(t)}catch(e){say('حصلت مشكلة: '+esc(e.message||e))}}
+function send(){const t=$('#q').value.trim();if(t){$('#q').value='';ask(t)}}
+/* ====== أزرار البطاقات ====== */
+const A={map(id){const p=P(id);if(p){pins([p]);if(mapOk)map.setView([p.lat,p.lng],17)}},go(id){const p=P(id);if(p)doRoute('هنا',p).catch(e=>say('حصلت مشكلة: '+esc(e.message||e)))},
+ call(id){const p=P(id);openTel(p.phone)},wa(id){const p=P(id);window.open('https://wa.me/'+waN(p.phone),'_blank')},
+ book(id){const p=P(id);pend=p;if(p.phone){say('هفتحلك الاتصال بـ <b>'+esc(p.name)+'</b>. إنت اللي بترد وتحجز، وبعدها ارجع هنا وسجّل الميعاد.');setTimeout(()=>openTel(p.phone),600)}else S.appt(p)},
+ save(id){const p=TMP[id];if(!p)return;if(!DB.some(x=>x.id==id)){DB.push({...p,id:'u'+(uid++),src:'db'});js('bal-db',DB)}say('اتحفظ في قاعدتك ✅')},
+ live(){if(!RT)return say('مفيش مشوار شغال.');startWatch();say('تمام، هتابع موقعك وأحدّثلك المسافة والوقت أول بأول (وأعيد رسم الطريق لو خرجت عنه).')},
+ stop(){RT=null;stopWatch();if(mapOk)lyR.clearLayers();say('اتلغى المشوار.')}};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&pend){const p=pend;pend=null;setTimeout(()=>S.appt(p),400)}});
+/* ====== النوافذ: الأماكن / المواعيد / الإعدادات ====== */
+const S={x(){$('#sh').style.display='none'},o(h){$('#shb').innerHTML=h;$('#sh').style.display='flex'},
+ places(f=''){const L=DB.filter(p=>!f||nz(p.name+' '+p.spec+' '+p.phone).includes(nz(f)));S.o(`<h3>أماكني (${DB.length})</h3><input placeholder="بحث" value="${esc(f)}" oninput="S.places(this.value)" id="sf"><div class="ac" style="margin:8px 0"><button class="p" onclick="S.add()">➕ إضافة مكان</button><button onclick="S.exp()">تصدير</button><button onclick="$('#imp').click()">استيراد</button><input id="imp" type="file" accept=".json" hidden onchange="S.imp(this.files[0])"></div>${L.map(p=>`<div class="pl"><b>${(CATS[p.cat]||CATS.other).ic} ${esc(p.name)}</b><small>${esc([p.spec,p.phone,p.addr].filter(Boolean).join(' • '))}</small><div class="ac"><button onclick="S.add('${p.id}')">تعديل</button><button class="d" onclick="S.del('${p.id}')">حذف</button></div></div>`).join('')||'<p>مفيش أماكن لسه. ضيف الدكاترة والمعامل والصيدليات اللي تعرفهم وأنا هفضل فاكرهم.</p>'}<button class="gb" onclick="S.x()">إغلاق</button>`);if(f){const i=$('#sf');i.focus();i.setSelectionRange(f.length,f.length)}},
+ add(id,here){const p=id?P(id):{name:'',cat:'doctor',spec:'',phone:'',addr:'',hours:'',lat:'',lng:''};if(here&&me){p.lat=me[0];p.lng=me[1]}
+  S.o(`<h3>${id?'تعديل':'إضافة'} مكان</h3><label>الاسم</label><input id="an" value="${esc(p.name)}"><div class="row"><div><label>النوع</label><select id="ac">${Object.entries(CATS).map(([k,c])=>`<option value="${k}" ${p.cat==k?'selected':''}>${c.ic} ${c.n}</option>`).join('')}</select></div><div><label>التخصص (للدكاتره)</label><input id="as" value="${esc(p.spec)}" placeholder="عظام، أسنان…"></div></div><label>رقم التليفون</label><input id="ap" type="tel" value="${esc(p.phone)}"><label>العنوان / علامة مميزة</label><input id="ad" value="${esc(p.addr)}"><label>مواعيد العمل / ملاحظات</label><input id="ah" value="${esc(p.hours)}"><div class="row"><div><label>خط العرض</label><input id="al" value="${p.lat}" inputmode="decimal"></div><div><label>خط الطول</label><input id="ag" value="${p.lng}" inputmode="decimal"></div></div><div class="ac"><button onclick="S.useMe()">📍 موقعي الحالي</button><button onclick="S.pick()">🗺️ اختار من الخريطة</button></div><div class="ac" style="margin-top:12px"><button class="pb" onclick="S.save('${id||''}')">حفظ</button><button class="gb" onclick="S.places()">رجوع</button></div>`)},
+ async useMe(){const c=await getPos();if(!c)return alert('اسمح بالموقع الأول');$('#al').value=c[0].toFixed(6);$('#ag').value=c[1].toFixed(6)},
+ pick(){const keep={n:$('#an').value,c:$('#ac').value,s:$('#as').value,p:$('#ap').value,d:$('#ad').value,h:$('#ah').value};S.x();say('اضغط على الخريطة في مكان المكان وهرجعلك الفورم.');pickMode=(la,lo)=>{pickMode=null;S.add(null);$('#an').value=keep.n;$('#ac').value=keep.c;$('#as').value=keep.s;$('#ap').value=keep.p;$('#ad').value=keep.d;$('#ah').value=keep.h;$('#al').value=la.toFixed(6);$('#ag').value=lo.toFixed(6)}},
+ save(id){const g=k=>$(k).value.trim(),lat=parseFloat(ad(g('#al'))),lng=parseFloat(ad(g('#ag')));if(!g('#an'))return alert('اكتب الاسم');if(!isFinite(lat)||!isFinite(lng))return alert('حدد المكان: موقعي الحالي أو من الخريطة أو اكتب الإحداثيات');
+  const o={name:g('#an'),cat:g('#ac'),spec:g('#as'),phone:ad(g('#ap')),addr:g('#ad'),hours:g('#ah'),lat,lng,src:'db'};if(id){Object.assign(DB.find(p=>p.id==id),o)}else DB.push({id:'u'+(uid++),...o});js('bal-db',DB);S.places()},
+ del(id){if(confirm('حذف المكان؟')){DB=DB.filter(p=>p.id!=id);js('bal-db',DB);S.places()}},
+ exp(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(DB,null,1)],{type:'application/json'}));a.download='balyana-places.json';a.click()},
+ async imp(f){try{const d=JSON.parse(await f.text());if(!Array.isArray(d))throw 0;let n=0;d.forEach(p=>{if(p&&p.name&&isFinite(p.lat)&&isFinite(p.lng)&&!DB.some(x=>x.name==p.name&&Math.abs(x.lat-p.lat)<1e-4)){DB.push({id:'u'+(uid++),name:String(p.name),cat:CATS[p.cat]?p.cat:'other',spec:String(p.spec||''),phone:String(p.phone||''),addr:String(p.addr||''),hours:String(p.hours||''),lat:+p.lat,lng:+p.lng,src:'db'});n++}});js('bal-db',DB);S.places();alert('تمت إضافة '+n+' مكان')}catch(e){alert('الملف غير صالح')}},
+ appts(){const L=[...AP].sort((a,b)=>a.dt<b.dt?-1:1);S.o(`<h3>مواعيدي</h3>${L.map(a=>`<div class="pl"><b>📅 ${esc(a.title)}</b><small>${esc(a.dt.replace('T',' '))}${a.note?' • '+esc(a.note):''}</small><div class="ac">${a.phone?`<button onclick="openTel('${esc(a.phone)}')">📞 اتصل</button>`:''}<button onclick="S.ics('${a.id}')">أضف للتقويم</button><button class="d" onclick="S.delA('${a.id}')">حذف</button></div></div>`).join('')||'<p>مفيش مواعيد مسجلة.</p>'}<button class="gb" onclick="S.x()">إغلاق</button>`)},
+ appt(p){S.o(`<h3>سجّل الميعاد</h3><p>${esc(p.name)}</p><label>التاريخ والوقت</label><input id="pd" type="datetime-local"><label>ملاحظة</label><input id="pn" placeholder="مثال: رقم الدور، الكشف، …"><div class="ac" style="margin-top:12px"><button class="pb" onclick="S.sa('${p.id}')">حفظ الميعاد</button><button class="gb" onclick="S.x()">لاحقًا</button></div>`)},
+ sa(pid){const p=P(pid),dt=$('#pd').value;if(!dt)return alert('حدد التاريخ والوقت');AP.push({id:'a'+(uid++),title:'ميعاد عند '+p.name,dt,note:$('#pn').value,phone:p.phone||''});js('bal-ap',AP);S.appts();say('اتسجّل الميعاد ✅ تقدر تضيفه للتقويم من «مواعيدي» علشان يفكرك.')},
+ delA(id){AP=AP.filter(a=>a.id!=id);js('bal-ap',AP);S.appts()},
+ ics(id){const a=AP.find(x=>x.id==id),d=a.dt.replace(/[-:]/g,'')+'00',t=s=>String(s).replace(/[\r\n,;]/g,' ');
+  const x=`BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//balyana//ar\r\nBEGIN:VEVENT\r\nUID:${a.id}@balyana\r\nDTSTAMP:${new Date().toISOString().replace(/[-:]/g,'').slice(0,15)}Z\r\nDTSTART:${d}\r\nDURATION:PT1H\r\nSUMMARY:${t(a.title)}\r\nDESCRIPTION:${t(a.note||'')}\r\nBEGIN:VALARM\r\nTRIGGER:-PT60M\r\nACTION:DISPLAY\r\nDESCRIPTION:ميعاد\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR`;
+  const l=document.createElement('a');l.href=URL.createObjectURL(new Blob([x],{type:'text/calendar'}));l.download='appointment.ics';l.click()},
+ cfg(){S.o(`<h3>الإعدادات</h3><p>أسعار تقريبية للمشاوير (جنيه). عدّلها حسب سعر البلد: <b>الأجرة = أساسي + (سعر الكيلو × المسافة)</b></p><div class="row"><div><label>توك توك: أساسي</label><input id="t0" type="number" value="${CFG.tuk[0]}"></div><div><label>توك توك: للكيلو</label><input id="t1" type="number" value="${CFG.tuk[1]}"></div></div><div class="row"><div><label>تاكسي: أساسي</label><input id="x0" type="number" value="${CFG.taxi[0]}"></div><div><label>تاكسي: للكيلو</label><input id="x1" type="number" value="${CFG.taxi[1]}"></div></div><div class="ac" style="margin-top:12px"><button class="pb" onclick="S.scfg()">حفظ</button><button class="gb" onclick="S.x()">إغلاق</button></div>`)},
+ scfg(){CFG={tuk:[+$('#t0').value||0,+$('#t1').value||0],taxi:[+$('#x0').value||0,+$('#x1').value||0]};js('bal-cfg',CFG);S.x()}};
+/* ====== تشغيل ====== */
+$('#chips').innerHTML=[['💊','أقرب صيدلية'],['🍽️','أقرب مطعم'],['🧪','أقرب معمل'],['🩺','أقرب دكتور'],['🏥','أقرب مستشفى'],['📍','أنا فين؟']].map(([i,t])=>`<button class="chip" onclick="ask('${t}')">${i} ${t}</button>`).join('');
+$('#go').onclick=send;$('#q').onkeydown=e=>{if(e.key=='Enter')send()};
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+if(SR){const r=new SR();r.lang='ar-EG';r.onresult=e=>{$('#q').value=e.results[0][0].transcript;send()};r.onend=()=>$('#mic').style.opacity=1;$('#mic').onclick=()=>{try{r.start();$('#mic').style.opacity=.5}catch(e){}}}else $('#mic').style.display='none';
+initMap();
+say('أهلًا 👋 أنا مساعد البلينا. اسألني زي ما بتتكلم:<div class="pl">• «أقرب صيدلية» • «رقم دكتور عظام»<br>• «عايز اروح من الموقف للمستشفى»<br>• «أنا فين؟» وإنت واقف قدام مكان</div><small>أنا بدور في قاعدة الأماكن اللي إنت بتضيفها + خريطة OpenStreetMap المجانية. كل ما تضيف دكاترة ومعامل أنا بعرف البلد أكتر.</small>');
+getPos();
+</script></body></html>
